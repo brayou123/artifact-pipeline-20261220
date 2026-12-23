@@ -1,9 +1,5 @@
+/out/
+*.log
+*.tmp
 __pycache__/
 *.pyc
-out/
-build_result/
-downloaded_result/
-scan_*/
-build_config.json
-*.log
-.env
