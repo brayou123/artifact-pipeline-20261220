@@ -26,8 +26,8 @@ OUTPUT_LABEL = b"BUILD_OUTPUT_ARTIFACT_V1"
 SOURCE_AAD = b"generic protected source package v1"
 REQUEST_AAD = b"generic protected build request v1"
 OUTPUT_AAD = b"generic protected build output v1"
-SOURCE_FILES = {"config.py", "convert_pool.py", "build_tame.py", "engine.cpp"}
-OUTPUT_FILES = {"pool.kdp", "manifest.json", "config.json", "SHA256SUMS.txt"}
+SOURCE_FILES = {"config.py", "convert_pool.py", "build_tame.py", "engine.cpp", "bbhash_build.cpp"}
+OUTPUT_FILES = {"pool.mphf", "manifest.json", "config.json", "SHA256SUMS.txt"}
 
 
 def derive(master: bytes, label: bytes) -> bytes:
@@ -201,24 +201,32 @@ def main() -> int:
                 if not p.is_file() or p.stat().st_size == 0:
                     raise ValueError("build output is incomplete")
             manifest = json.loads((built / "manifest.json").read_text(encoding="utf-8"))
-            expected_sha = manifest.get("pool_sha256")
-            actual_sha = sha256_file(built / "pool.kdp")
-            if not expected_sha or not hmac.compare_digest(expected_sha, actual_sha):
-                raise ValueError("output pool hash mismatch")
-            pool_bytes = (built / "pool.kdp").stat().st_size
+            index_meta = manifest.get("index", {})
+            expected_sha = index_meta.get("sha256")
+            actual_sha = sha256_file(built / "pool.mphf")
+            index_bytes = (built / "pool.mphf").stat().st_size
+            if (not expected_sha or not hmac.compare_digest(expected_sha, actual_sha) or
+                    int(index_meta.get("bytes", -1)) != index_bytes or
+                    manifest.get("format") != "KDPMPH01-BBHASH"):
+                raise ValueError("output MPHF hash/format mismatch")
+            with (built / "pool.mphf").open("rb") as stream:
+                header = stream.read(256)
+            if (len(header) != 256 or header[:8] != b"KDPMPH01" or
+                    int.from_bytes(header[8:12], "little") != 2 or
+                    int.from_bytes(header[20:24], "little") != 2 or
+                    int.from_bytes(header[225:233], "little") != index_bytes):
+                raise ValueError("output MPHF header/file length mismatch")
             output_free = shutil.disk_usage(out_path.parent).free
             output_reserve = 512 * 1024 * 1024
-            if output_free < pool_bytes + output_reserve:
+            if output_free < index_bytes + output_reserve:
                 raise OSError(
-                    f"encrypted artifact output needs about {pool_bytes + output_reserve} free bytes; "
-                    f"output filesystem has {output_free}. No record-count cap is applied."
+                    f"encrypted artifact output needs about {index_bytes + output_reserve} free bytes; "
+                    f"output filesystem has {output_free}."
                 )
             seal_tar_files(master, paths, out_path)
+            # Keep public Actions logs intentionally generic. Detailed pool and
+            # index metrics remain inside the authenticated encrypted artifact.
             print("BUILD_STATUS=SUCCESS")
-            print("POOL_RECORDS=" + str(manifest["pool_segment"]["records"]))
-            print("POOL_BYTES=" + str(manifest["pool_segment"]["bytes"]))
-            print("POOL_SHA256=" + actual_sha)
-            print("COMPATIBILITY_SHA256=" + str(manifest["compatibility_sha256"]))
             print("ARTIFACT=build-output")
             return 0
     except Exception:
